@@ -52,7 +52,7 @@ export class LunrReconcileService implements ReconcileServiceIfc {
     this.maxResults =
       reconciliationConfig?.maxResults ??
       LunrReconcileService.DEFAULT_MAX_RESULTS;
-    this.initialShaclTypes = projectConfig?.shaclTypes ?? [];
+    this.initialShaclTypes = reconciliationConfig?.shaclTypes ?? [];
 
     let fieldQueries: FieldQueryConfig[];
     let legacySparqlQuery: string | undefined;

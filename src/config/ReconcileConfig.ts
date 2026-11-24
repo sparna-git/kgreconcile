@@ -8,9 +8,6 @@ export interface ReconcileProjectConfig {
   /** SHACL files that describe the graph: several paths separated by spaces,
    *  or a list. Relative to the current directory. */
   shacl?: string | string[];
-  /** The values accepted by the `type` of a query. Defaults to the IRIs of
-   *  all the NodeShapes. */
-  shaclTypes?: string[];
   /** One service, or a list of services tried in order until one returns
    *  candidates. Defaults to SparqlReconcileService. */
   reconciliation?: ReconciliationServiceConfig | ReconciliationServiceConfig[];
@@ -38,18 +35,26 @@ export type ReconciliationServiceConfig =
   | ({
       implementation: "IsidoreApiReconcileService";
     } & IsidoreApiReconcileServiceConfig)
-  | { implementation: "DummyReconcileService" };
+  | ({ implementation: "DummyReconcileService" } & CommonServiceConfig);
 
-export interface SparqlReconcileServiceConfig {
+/** The options every reconciliation service accepts. */
+export interface CommonServiceConfig {
+  /** The values accepted by the `type` of a query. Defaults to the IRIs of
+   *  all the NodeShapes. */
+  shaclTypes?: string[];
+}
+
+export interface SparqlReconcileServiceConfig extends CommonServiceConfig {
   cacheSize?: number;
   maxResults?: number;
 }
 
-export interface SparqlReconcileServiceV13Config {
+export interface SparqlReconcileServiceV13Config extends CommonServiceConfig {
   cacheSize?: number;
   maxResults?: number;
 }
-export interface LuceneGraphDBReconcileServiceConfig {
+export interface LuceneGraphDBReconcileServiceConfig
+  extends CommonServiceConfig {
   cacheSize?: number;
   maxResults?: number;
   luceneIndexName?: string;
@@ -66,7 +71,7 @@ export interface FieldQueryConfig {
   queryFiles?: string[];
 }
 
-export interface LunrReconcileServiceConfig {
+export interface LunrReconcileServiceConfig extends CommonServiceConfig {
   cacheSize?: number;
   maxResults?: number;
   /** @deprecated use sparqlQueries instead */
@@ -75,4 +80,4 @@ export interface LunrReconcileServiceConfig {
   indexCachePath?: string;
 }
 
-export interface IsidoreApiReconcileServiceConfig {}
+export interface IsidoreApiReconcileServiceConfig extends CommonServiceConfig {}
