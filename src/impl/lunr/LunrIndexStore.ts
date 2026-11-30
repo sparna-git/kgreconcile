@@ -5,17 +5,10 @@ import { TypedIndex } from "./types";
 import logger from "../../utils/logger";
 
 /**
- * Version of the way the words are stored, written in the file. A file of
- * another version is rebuilt: 2 = punctuation trimmed in any alphabet, after
- * the accents are removed.
- */
-const INDEX_VERSION = 2;
-
-/**
  * Saves the index of a project to a JSON file and loads it back, one entry per
  * type group:
  *
- *   { "version": 2, "groups": { "<type>": { "index": <Lunr index>, "names": { "<uri>": "<name>" } } } }
+ *  { "groups": { '<type>': <lunr index>, ... } }
  */
 export class LunrIndexStore {
   constructor(private readonly filePath: string) {}
@@ -37,31 +30,22 @@ export class LunrIndexStore {
         await fs.promises.readFile(this.filePath, "utf-8"),
       );
 
-      if (!raw.groups || raw.version !== INDEX_VERSION) {
+      if (!raw.groups) {
         logger.warn(
           {},
-          `[lunr-recon] Index file of an older format (version ${raw.version ?? 1}, expected ${INDEX_VERSION}) — rebuilding from SPARQL.`,
+          `[lunr-recon] Index file without type groups — rebuilding from SPARQL.`,
         );
         return null;
       }
 
       const groups: TypedIndex = new Map();
-      let entities = 0;
-      for (const [key, group] of Object.entries(
-        raw.groups as Record<
-          string,
-          { index: object; names: Record<string, string> }
-        >,
+      for (const [key, index] of Object.entries(
+        raw.groups as Record<string, object>,
       )) {
-        const names = new Map(Object.entries(group.names));
-        groups.set(key, { index: lunr.Index.load(group.index), names });
-        entities += names.size;
+        groups.set(key, lunr.Index.load(index));
       }
 
-      logger.info(
-        {},
-        `[lunr-recon] Index loaded: ${entities} entity(ies) in ${groups.size} group(s).`,
-      );
+      logger.info({}, `[lunr-recon] Index loaded: ${groups.size} group(s).`);
       return groups;
     } catch {
       logger.warn(
@@ -85,21 +69,13 @@ export class LunrIndexStore {
           stream.write(chunk, (err) => (err ? reject(err) : resolve()));
         });
 
-      await write(`{"version":${INDEX_VERSION},"groups":{`);
-      let firstGroup = true;
-      for (const [key, { index, names }] of groups) {
+      await write(`{"groups":{`);
+      let first = true;
+      for (const [key, index] of groups) {
         await write(
-          `${firstGroup ? "" : ","}${JSON.stringify(key)}:{"index":${JSON.stringify(index.toJSON())},"names":{`,
+          `${first ? "" : ","}${JSON.stringify(key)}:${JSON.stringify(index.toJSON())}`,
         );
-        let first = true;
-        for (const [uri, name] of names) {
-          await write(
-            `${first ? "" : ","}${JSON.stringify(uri)}:${JSON.stringify(name)}`,
-          );
-          first = false;
-        }
-        await write("}}");
-        firstGroup = false;
+        first = false;
       }
       await write("}}");
 

@@ -1,6 +1,6 @@
 import lunr from "lunr";
 import { ReconcileResult } from "../../interfaces/ReconcileServiceIfc";
-import { TypedIndex, TypeGroup, SearchMode, UNTYPED_GROUP } from "./types";
+import { TypedIndex, SearchMode, UNTYPED_GROUP } from "./types";
 import { trimWord } from "./lunrPipeline";
 import logger from "../../utils/logger";
 
@@ -11,13 +11,12 @@ import logger from "../../utils/logger";
 type Hit = {
   ref: string;
   score: number;
-  name: string;
   types: string[];
   coverage: number;
 };
 
-/** A group of the index, with its key: the type, or `UNTYPED_GROUP`. */
-type KeyedGroup = [string, TypeGroup];
+/** A group of the index, with its key: the type */
+type KeyedGroup = [string, lunr.Index];
 
 export class LunrSearchEngine {
   // Top result must be this much better (relatively) than the 2nd to be a definitive match
@@ -33,19 +32,25 @@ export class LunrSearchEngine {
     private readonly groups: TypedIndex,
     private readonly fieldBoosts: Map<string, number>,
     private readonly maxResults: number,
+
+    // gets the names of the given URIs from the endpoint, to display in the results
+    private readonly fetchLabels: (
+      uris: string[],
+    ) => Promise<Map<string, string>>,
   ) {}
 
   /**
    * Searches the name in the group of the given type, or in every group when
-   * no type is given.
+   * no type is given. Only the best results are kept, and their names are
+   * fetched from the endpoint.
    */
-  search(name: string, type?: string): ReconcileResult[] {
+  async search(name: string, type?: string): Promise<ReconcileResult[]> {
     const sanitized = this.sanitize(name);
 
     let groups: KeyedGroup[];
     if (type) {
-      const group = this.groups.get(type);
-      groups = group ? [[type, group]] : [];
+      const index = this.groups.get(type);
+      groups = index ? [[type, index]] : [];
     } else {
       groups = [...this.groups.entries()];
     }
@@ -59,14 +64,19 @@ export class LunrSearchEngine {
 
     if (hits.length === 0) return [];
 
+    // The best results, and their names: Lunr only gives back the URI
+    const top = hits.slice(0, this.maxResults);
+    const names = await this.fetchLabels(top.map((h) => h.ref));
+    const nameOf = (h: Hit) => names.get(h.ref) ?? h.ref;
+
     // The results that carry exactly the searched name come first. They are
     // worth 100, the others 99 at most; without an exact name, the best is 100.
     const exact = new Set(
-      hits.filter((h) => this.hasLabel(h, sanitized)).map((h) => h.ref),
+      top.filter((h) => this.hasLabel(nameOf(h), sanitized)).map((h) => h.ref),
     );
     const ordered = [
-      ...hits.filter((h) => exact.has(h.ref)),
-      ...hits.filter((h) => !exact.has(h.ref)),
+      ...top.filter((h) => exact.has(h.ref)),
+      ...top.filter((h) => !exact.has(h.ref)),
     ];
     const maxScore = hits[0].score;
     const scoreOf = (h: Hit) => {
@@ -74,11 +84,12 @@ export class LunrSearchEngine {
       if (exact.size === 0) return relative;
       return exact.has(h.ref) ? 100 : Math.min(99, relative);
     };
+
     const isMatch = this.isConfidentMatch(ordered, mode, exact.size);
 
-    return ordered.slice(0, this.maxResults).map((h, i) => ({
+    return ordered.map((h, i) => ({
       id: h.ref,
-      name: h.name,
+      name: nameOf(h),
       ...(h.types.length > 0 && { type: h.types }),
       score: scoreOf(h),
       match: i === 0 && isMatch,
@@ -86,16 +97,18 @@ export class LunrSearchEngine {
   }
 
   private sanitize(term: string): string {
-    return term
-      .normalize("NFD")
-      .replace(/[\u0300-\u036f]/g, "")
-      .replace(/[+\-~^:]/g, " ")
-      .toLowerCase()
-      // strip the punctuation around each word, as the index does
-      .split(/\s+/)
-      .map(trimWord)
-      .filter(Boolean)
-      .join(" ");
+    return (
+      term
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[+\-~^:]/g, " ")
+        .toLowerCase()
+        // strip the punctuation around each word, as the index does
+        .split(/\s+/)
+        .map(trimWord)
+        .filter(Boolean)
+        .join(" ")
+    );
   }
 
   /**
@@ -116,34 +129,44 @@ export class LunrSearchEngine {
     //    other words already find results here, and the fuzzy steps below never
     //    run. The typo does not count in the share of the words found, so it
     //    never makes a sure match.
-    let hits = this.queryGroups(groups, tokens, () => 0, (q) => {
-      for (const token of tokens)
-        for (const [field, boost] of fields) {
-          q.term(token, {
-            fields: [field],
-            boost: boost * LunrSearchEngine.EXACT_WORD_BOOST,
-          });
-          q.term(token, {
-            fields: [field],
-            boost,
-            wildcard: lunr.Query.wildcard.TRAILING,
-          });
-          if (token.length >= LunrSearchEngine.TYPO_MIN_LENGTH)
+    let hits = this.queryGroups(
+      groups,
+      tokens,
+      () => 0,
+      (q) => {
+        for (const token of tokens)
+          for (const [field, boost] of fields) {
             q.term(token, {
               fields: [field],
-              boost: boost * LunrSearchEngine.TYPO_BOOST,
-              editDistance: 1,
+              boost: boost * LunrSearchEngine.EXACT_WORD_BOOST,
             });
-        }
-    });
+            q.term(token, {
+              fields: [field],
+              boost,
+              wildcard: lunr.Query.wildcard.TRAILING,
+            });
+            if (token.length >= LunrSearchEngine.TYPO_MIN_LENGTH)
+              q.term(token, {
+                fields: [field],
+                boost: boost * LunrSearchEngine.TYPO_BOOST,
+                editDistance: 1,
+              });
+          }
+      },
+    );
     if (hits.length > 0) return { hits, mode: "wildcard" };
 
     // 2. Fuzzy ~1 per token — handles single-char typos
-    hits = this.queryGroups(groups, tokens, () => 1, (q) => {
-      for (const token of tokens)
-        for (const [field, boost] of fields)
-          q.term(token, { fields: [field], boost, editDistance: 1 });
-    });
+    hits = this.queryGroups(
+      groups,
+      tokens,
+      () => 1,
+      (q) => {
+        for (const token of tokens)
+          for (const [field, boost] of fields)
+            q.term(token, { fields: [field], boost, editDistance: 1 });
+      },
+    );
     if (hits.length > 0) return { hits, mode: "fuzzy" };
 
     // 3. Fuzzy ~2 for tokens ≥5 chars — handles combined typo+incomplete input
@@ -162,11 +185,16 @@ export class LunrSearchEngine {
     }
 
     // 4. Exact — final fallback
-    hits = this.queryGroups(groups, tokens, () => 0, (q) => {
-      for (const token of tokens)
-        for (const [field, boost] of fields)
-          q.term(token, { fields: [field], boost });
-    });
+    hits = this.queryGroups(
+      groups,
+      tokens,
+      () => 0,
+      (q) => {
+        for (const token of tokens)
+          for (const [field, boost] of fields)
+            q.term(token, { fields: [field], boost });
+      },
+    );
     return { hits, mode: "exact" };
   }
 
@@ -179,7 +207,7 @@ export class LunrSearchEngine {
    * contains, which means the same in every group, times its score in its
    * group divided by the best one of the group. A weak match does not climb
    * to the top just because it is the best of a small group. With a single
-   * group (a type is given), the order is the one of Lunr.
+   * group, the order is the one of Lunr.
    *
    * An entity found in two groups keeps its best score, and the types of both.
    */
@@ -191,7 +219,7 @@ export class LunrSearchEngine {
   ): Hit[] {
     const merging = groups.length > 1;
     const best = new Map<string, Hit>();
-    for (const [key, { index, names }] of groups) {
+    for (const [key, index] of groups) {
       let results: lunr.Index.Result[];
       try {
         results = index.query(build);
@@ -199,7 +227,8 @@ export class LunrSearchEngine {
         continue;
       }
       if (results.length === 0) continue;
-      const groupMax = results.reduce((max, r) => Math.max(max, r.score), 0) || 1;
+      const groupMax =
+        results.reduce((max, r) => Math.max(max, r.score), 0) || 1;
       const groupTypes = key === UNTYPED_GROUP ? [] : [key];
       for (const r of results) {
         const coverage = wordCoverage(r, tokens, editDistance);
@@ -209,13 +238,14 @@ export class LunrSearchEngine {
           best.set(r.ref, {
             ref: r.ref,
             score,
-            name: names.get(r.ref) ?? r.ref,
             types: [...groupTypes],
             coverage,
           });
           continue;
         }
-        if (score > previous.score) previous.score = score;
+        if (score > previous.score) {
+          previous.score = score;
+        }
         if (coverage > previous.coverage) previous.coverage = coverage;
         for (const t of groupTypes)
           if (!previous.types.includes(t)) previous.types.push(t);
@@ -247,8 +277,8 @@ export class LunrSearchEngine {
     return gap >= LunrSearchEngine.MATCH_MIN_GAP;
   }
 
-  private hasLabel(hit: Hit, sanitized: string): boolean {
-    return this.sanitize(hit.name) === sanitized;
+  private hasLabel(name: string, sanitized: string): boolean {
+    return this.sanitize(name) === sanitized;
   }
 }
 

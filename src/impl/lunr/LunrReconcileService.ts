@@ -137,7 +137,7 @@ export class LunrReconcileService implements ReconcileServiceIfc {
         this.logResult(name, results, "cache");
       } else {
         logger.info({}, `[lunr-recon] Reconciling: "${name}"`);
-        results = this.engine!.search(name, qobj.type);
+        results = await this.engine!.search(name, qobj.type);
         if (includeTypes) results = results.map(withTypeNames);
         this.cache.set(cacheKey, results);
         this.logResult(name, results, "lunr");
@@ -224,6 +224,7 @@ export class LunrReconcileService implements ReconcileServiceIfc {
       groups,
       this.fieldBoosts,
       this.maxResults,
+      (uris) => this.builder.fetchLabels(uris),
     );
   }
 

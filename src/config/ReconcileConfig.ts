@@ -53,8 +53,7 @@ export interface SparqlReconcileServiceV13Config extends CommonServiceConfig {
   cacheSize?: number;
   maxResults?: number;
 }
-export interface LuceneGraphDBReconcileServiceConfig
-  extends CommonServiceConfig {
+export interface LuceneGraphDBReconcileServiceConfig extends CommonServiceConfig {
   cacheSize?: number;
   maxResults?: number;
   luceneIndexName?: string;
